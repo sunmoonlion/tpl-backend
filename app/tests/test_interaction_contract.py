@@ -91,9 +91,7 @@ async def test_snapshot_action_sse_and_citation_contract(reference_app: None) ->
             f"{prefix}/citations/{REFERENCE_EVIDENCE_ID}/source"
         )
 
-        source = await client.get(
-            f"{prefix}/citations/{REFERENCE_EVIDENCE_ID}/source"
-        )
+        source = await client.get(f"{prefix}/citations/{REFERENCE_EVIDENCE_ID}/source")
         assert source.status_code == 302
         assert source.headers["location"] == (
             f"{prefix}/reference/sources/{REFERENCE_EVIDENCE_ID}"
@@ -147,9 +145,7 @@ async def test_default_provider_fails_closed() -> None:
         async with httpx.AsyncClient(
             transport=transport, base_url="http://testserver"
         ) as client:
-            response = await client.get(
-                f"/api/web/v1/runs/{REFERENCE_RUN_ID}"
-            )
+            response = await client.get(f"/api/web/v1/runs/{REFERENCE_RUN_ID}")
         assert response.status_code == 503
         assert response.json()["error"]["code"] == "provider_unavailable"
     finally:
@@ -183,3 +179,27 @@ async def test_citation_rejects_protocol_relative_target() -> None:
         assert response.json()["error"]["code"] == "source_invalid"
     finally:
         app.dependency_overrides.clear()
+
+
+async def test_read_and_action_reject_another_runs_receipt(reference_app):
+    from app.application.services.web_interaction import _initial_snapshot
+
+    class Swapped(ReferenceWebInteractionAdapter):
+        async def get_run(self, *args):
+            return _initial_snapshot().model_copy(update={"run_id": uuid.uuid4()})
+
+        async def submit_action(self, *args):
+            return await self.get_run()
+
+    app.dependency_overrides[get_web_interaction_port] = Swapped
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        path = f"/api/web/v1/runs/{REFERENCE_RUN_ID}"
+        assert (await client.get(path)).status_code == 502
+        command = {
+            "contract_version": 1,
+            "action_id": str(REFERENCE_ACTION_ID),
+            "value": "confirm",
+        }
+        assert (await client.post(path + "/actions", json=command)).status_code == 502
