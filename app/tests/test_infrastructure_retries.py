@@ -81,7 +81,9 @@ source mybuild/harbor-cluster.sh
 attempts=0
 runtime() { attempts=$((attempts + 1)); return 1; }
 curl() { echo 200; }
-if push_image_with_harbor_verify runtime registry.test/project/name:stable; then exit 9; fi
+if push_image_with_harbor_verify runtime registry.test/project/name:stable; then
+    exit 9
+fi
 test "$attempts" -eq 2
 """
     assert shell(command, PUSH_RETRY_COUNT="2", PUSH_RETRY_DELAY="0").returncode == 0
