@@ -312,3 +312,52 @@ async def test_repeated_publisher_crashes_are_bounded(db):
         await sql(db, "SELECT error_code FROM outbox_dead_letter")
         == "delivery_attempts_exhausted"
     )
+
+
+async def test_committed_ack_survives_final_publisher_crash(db):
+    msg = await request(db)
+    delivery = runtime(db, max_attempts=1)
+    assert await delivery.claim_delivery()
+    assert await delivery.consume(msg)
+    await sql(db, "UPDATE outbox_message SET lease_expires_at='2000-01-01'")
+    await delivery.reconcile()
+    assert await sql(db, "SELECT status FROM outbox_message") == "published"
+    assert await sql(db, "SELECT count(*) FROM outbox_dead_letter") == 0
+    assert not await delivery.consume(msg)
+    assert await sql(db, "SELECT value FROM delivery_test_counter") == 1
+
+
+@pytest.mark.parametrize("publisher_finished", [True, False])
+async def test_competing_message_waits_without_using_a_delivery_attempt(
+    db, publisher_finished
+):
+    first = await request(db, key="first")
+    second = await request(db, key="second")
+    delivery = runtime(db, max_attempts=1)
+    sent_first = await delivery.claim_delivery()
+    await delivery.finish_delivery(sent_first)
+    sent_second = await delivery.claim_delivery()
+    assert sent_second["id"] == second
+    if publisher_finished:
+        await delivery.finish_delivery(sent_second)
+    lease, _ = await delivery.claim_execution(first)
+    assert not await delivery.consume(second)
+    assert not await delivery.consume(second)
+    if not publisher_finished:
+        with pytest.raises(DeliveryLeaseLost):
+            await delivery.finish_delivery(sent_second)
+    assert (
+        await sql(
+            db, "SELECT attempt_count FROM outbox_message WHERE id=:id", id=second
+        )
+        == 0
+    )
+    await delivery.reconcile()
+    assert await delivery.claim_delivery() is None
+    await delivery.release(lease)
+    retry = await delivery.claim_delivery()
+    assert retry["id"] == second
+    await delivery.finish_delivery(retry)
+    assert await delivery.consume(second)
+    assert not await delivery.consume(second)
+    assert await sql(db, "SELECT value FROM delivery_test_counter") == 1

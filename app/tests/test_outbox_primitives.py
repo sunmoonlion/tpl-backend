@@ -22,3 +22,14 @@ def test_outbox_event_has_bounded_transport_contract() -> None:
             deduplication_key="record-1",
             payload={"data": "x" * 262_144},
         )
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_outbox_rejects_nonfinite_numbers_even_after_a_mutation(value):
+    fields = dict(topic="test.data.v1", aggregate_key="asset", deduplication_key="case")
+    with pytest.raises(ValidationError):
+        OutboxEvent(**fields, payload={"rows": [value]})
+    event = OutboxEvent(**fields, payload={"rows": [0]})
+    event.payload["rows"][0] = value
+    with pytest.raises(ValidationError):
+        OutboxEvent.model_validate(event.model_dump())

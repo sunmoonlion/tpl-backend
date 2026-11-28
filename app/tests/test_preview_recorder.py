@@ -110,3 +110,79 @@ async def test_the_last_answer_for_an_address_wins(tmp_path):
     manifest = json.loads((directory / "manifest.json").read_text())
     (only,) = manifest["responses"]
     assert json.loads((directory / only["file"]).read_text()) == {"state": "SUCCEEDED"}
+
+
+async def test_preview_recognizes_exact_recorded_query(tmp_path):
+    import asyncio
+
+    recorder = Recorder("search", title="搜索", description="")
+
+    def serve(req):
+        return httpx.Response(200, json={"query": req.url.params.get("q")})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(serve), base_url="http://sample"
+    ) as http:
+        await recorder.get(http, "/catalog")
+        await recorder.get(http, "/catalog", q="R&D")
+    directory = recorder.write(tmp_path)
+    await asyncio.to_thread(check_recorded_query, directory)
+
+
+def check_recorded_query(directory):
+    import subprocess
+    from pathlib import Path
+    module = (
+        Path(__file__).resolve().parents[3]
+        / "tpl-web-frontend/app/preview/lib/samples.mjs"
+    ).as_uri()
+    code = """
+        const {loadScenarios, findResponse, readBody} = await import(process.argv[1]);
+        const scenario = loadScenarios(process.argv[2]).get('search');
+        const found = findResponse(scenario, 'GET', '/catalog', '?q=R%26D');
+        console.log(readBody(scenario, found).toString());
+    """
+    result = subprocess.check_output(
+        ["node", "--input-type=module", "-e", code, module, str(directory.parent)],
+        text=True,
+    )
+    assert json.loads(result)["query"] == "R&D"
+
+
+def test_failed_refresh_preserves_previous_preview(tmp_path):
+    import pytest
+
+    recorder = Recorder("search", title="已有样例", description="")
+    directory = recorder.write(tmp_path)
+    prior = (directory / "manifest.json").read_bytes()
+    recorder.responses.append(
+        dict(
+            method="GET",
+            path="/catalog",
+            query="",
+            status=200,
+            content_type="application/json",
+            text="incomplete",
+        )
+    )
+    with pytest.raises(ValueError):
+        recorder.write(tmp_path)
+    assert (directory / "manifest.json").read_bytes() == prior
+
+
+def test_logout_returns_complete_cookie_clear_response():
+    from fastapi.testclient import TestClient
+
+    from scripts import pair_fixture
+
+    with TestClient(pair_fixture.app) as client:
+        response = client.post(
+            "/api/auth/web/logout",
+            headers={
+                "origin": pair_fixture._origin,
+                "X-CSRF-Token": pair_fixture._csrf,
+            },
+        )
+    assert response.status_code == 204
+    assert response.content == b""
+    assert "Max-Age=0" in response.headers["set-cookie"]
